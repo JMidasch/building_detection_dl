@@ -1,10 +1,14 @@
 # Building Detection U-Net
 
+## Brief Problem description
+
 This repository contains PyTorch-based Deep Learning pipelines designed to extract building footprints from high-resolution aerial imagery.
 
-To improve the performance of the baseline model changes to the learning rate scheduler and especially the data augmentations were made.
+To explore the effects of different learning rates and especially data augmentation techniques different versions of the model were created. The [first baseline model](scripts/model_training_resnet.py) already implemented a lot of data augmentation and a cosine annealing learning rate. This was taken even further in the [next version](scripts/model_training_resnet_wr.py), which used a cosine annealing learning rate with warm restarts, even heavier augmentation and thrice the number of epochs. To also show the other direction the [third barebones model](scripts/model_training_resnet_barebones.py) has a constant learning rate and very little augmentation.
 
-(Clarification: The heavy focus on data augmentations is in part caused by a last minute pivot in application. Inspired by [Guyot et al. 2021](https://doi.org/10.1016/j.jasrep.2021.103027) I first attempted predicting potential archaeological sites from DEMs. However, the labels derrived from the bavarian [Denkmalatlas](https://geoportal.bayern.de/denkmalatlas/) proved to be too inaccurate for DL purposes. In conjunction with the low signal-to-noise ratio of the elevation indices used all versions of the model produced little meaningful results and large amounts of overfitting. I tried fighting the overfitting for a long time before eventually giving up and switching to a more promising application where the premise is less flawed and changes to the model architecture can actually make a difference.)
+## Motivation for modification / Clarification: 
+
+The heavy focus on data augmentations is in part caused by a last minute pivot in application. Inspired by [Guyot et al. 2021](https://doi.org/10.1016/j.jasrep.2021.103027) I first attempted predicting potential archaeological sites from DEMs. However, the labels derrived from the bavarian [Denkmalatlas](https://geoportal.bayern.de/denkmalatlas/) proved to be too inaccurate for DL purposes. In conjunction with the low signal-to-noise ratio of the elevation indices used all versions of the model produced little meaningful results and large amounts of overfitting. I tried fighting the overfitting for a long time before eventually giving up and switching to a more promising application where the premise is less flawed and changes to the model architecture can actually make a difference.)
 
 # What the models have in common
 ## Data
@@ -24,6 +28,8 @@ The buildings footprints for the districts of Lower Franconia, Upper Franconia a
 1. The script reads out the download links from the .meta4 file and downloads the RGB TIFF files into the appropriate directory. To speed up the process multiple workers were used.
 2. To reduce GPU downtime by improving data loader speeds, the original images were converted into Cloud-Optimized GeoTIFFs (COGs). Standard TIFFs store data sequentially in horizontal rows. If the model requests a small square crop, the system is forced to read the entire width of every intersecting row into memory. COGs solve this by structuring the data internally as a grid of tiles, allowing the system to read only the specific tiles that overlap the requested area. In practice, however, this didn't make much of a difference as the original tiffs weren't that big to begin with.
 3. The building footprint shapefiles were rasterised and saved as heavily compressed binary tiffs so they could be used as labels.
+
+![Data sample](media/data_sample.png)
 
 ## The data loader and dataset.
 
@@ -60,18 +66,61 @@ It also applies different learning speeds to the encoder and the decoder. The en
 
 ### Learning Rate
 
-Basic Model: Constant
+Barebones Model: Constant (3e-4)
 
-Medium Model: Cosine Annealing
+Baseline Model: Cosine Annealing to quickly get to the "valley" and then finetune into the lowest spot
 
-Fancy Model: Cosine Annealing with Warm Restarts
+Fancy Model: Cosine Annealing with Warm Restarts to escape local minima in case the model landed in the wrong "valley" initially
 
 ### Augmentations
 
-Basic Model:
+Barebones Model:
+
+- Random Crops (256x256)
+- Random Flips (Horizontal and Vertical)
 
 Medium Model:
 
+- Random Crops (256x256)
+- Random Flips (Horizontal and Vertical)
+- Random Rotations (0-360°)
+- Random Scaling (0.85x - 1.15x)
+- Random Gaussian Noise
+- Random Cutout (erasing a 32x32 block of pixels)
+
 Fancy Model:
 
-## Discussion
+- Random Crops (256x256)
+- Random Flips (Horizontal and Vertical)
+- Random Rotations (0-360°)
+- Random Scaling (0.85x - 1.15x)
+- Random Gaussian Noise
+- Random Cutout (erasing a 32x32 block of pixels)
+- Random Brightness
+- Random Contrast
+- Saturation Jitter
+- Random Gaussian Blur
+
+## Results & Discussion
+
+| Metric              | Barebones | Baseline | Fancy  |
+|---------------------|-----------|----------|--------|
+| Best result at epoch | 68/71      | 89/100       | 225/267    |
+| Best Val Loss       | 0.1631    | 0.1665   | **0.1592** |
+| Generalization Gap  | 0.0288    | **0.0119**   | 0.0147 |
+| Best Val IoU        | 0.8255    | 0.8189   | **0.8273** |
+| Best Val F1         | 0.9044    | 0.9004   | **0.9055** |
+
+Both the Barebones and the Fancy model didn't get to run for all the planned epochs as they were much slower than expected and the SLURM job timed out before they were done. So it is not an entirely fair comparison at this point.
+
+The heavier augmentations pushes down the generalization gap and thus allows for more epochs without overfitting. However, the actual improvements in the various metrics is mostly negligible. This makes sense, considering even the "barebones" model is not all that barebones with random crops and flips to augment the data. Data Augmentation and Overfitting wasn't the bottleneck yet, so in hindsight the efforts should have gone into other changes like trying out other backbones (e.g. resnet-34) or loss functions (e.g. only DICE, only BCE).
+
+ The biggest change between the models seems to be the Precision and Recall. For the barebones model precision is noticibly higher than recall, for the baseline model they are a bit closer and for the fancy model they are essentially the same with recall slightly in the lead. This is caused directly by the augmentations. The barebones model works with pure data and quickly learns the average building. If a building is doesn't follow the norm it will miss it. The fancy model on the other hand has to deal with weird buildings all the time due to the destructive augmentations, so it is more used to edge cases and misses less. Overall the values aren't much better though.
+
+![barebones metrics](media/barebones.png)
+
+![baseline metrics](media/baseline.png)
+
+![fancy metrics](media/fancy.png)
+
+
